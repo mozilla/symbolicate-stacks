@@ -3,6 +3,7 @@
 ## [0.4.0] - 2026-11-20
 - Allow configuration to be passed on the command line.
 - Update the locked rustls version to address vulnerabilities.
+- Add a `--version` flag.
 
 ## [0.3.0] - 2026-11-16
 - Output the full error chain details on failure.

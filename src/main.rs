@@ -111,6 +111,7 @@ struct SymbolicationArgs {
 /// Symbolicate StackTraces from crash annotations, and output a format compatible with signature
 /// generation.
 #[derive(Debug, Parser)]
+#[command(version)]
 struct Cli {
     #[command(flatten)]
     launch_args: LaunchArgs,
