@@ -1,4 +1,6 @@
 ## [Unreleased]
+
+## [0.5.0] - 2026-12-02
 - Add a `symbolicate.only_crashing_thread` configuration value, and default to always symbolicating
   all threads.
 - Add a `symbolicate.frame_limit` configuration value for configuring the frame limits at runtime.
@@ -23,7 +25,8 @@
 ## [0.1.0] - 2026-09-02
 - Initial release.
 
-[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.4.0...HEAD
+[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.5.0...HEAD
+[0.5.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.1.0...0.2.0
