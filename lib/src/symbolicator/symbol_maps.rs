@@ -95,7 +95,7 @@ impl SymbolMapGetter {
                             // caused by bad data (and thus couldn't be fixed by e.g.
                             // retrying).
                             Err(e @ samply_symbols::Error::HelperErrorDuringOpenFile { .. }) => {
-                                return Err(e.into());
+                                Err(e.into())
                             }
                             Err(e) => {
                                 log::error!("failed to load symbol map for {location}: {e}");

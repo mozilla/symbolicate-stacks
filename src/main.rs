@@ -78,7 +78,7 @@ impl LaunchArgs {
 
         let toml_config: toml::Table = if let Some(file) = config_file {
             std::fs::read_to_string(file)
-                .map_err(|e| anyhow::Error::from(e))
+                .map_err(anyhow::Error::from)
                 .and_then(|s| Ok(toml::from_str(&s)?))
                 .with_context(|| format!("while reading {}", file.display()))?
         } else {
@@ -184,7 +184,7 @@ fn main() {
 
     let input = symbolication_args
         .input_file
-        .map(|path| std::fs::read_to_string(path))
+        .map(std::fs::read_to_string)
         .unwrap_or_else(|| {
             let mut s = String::new();
             std::io::stdin().read_to_string(&mut s)?;

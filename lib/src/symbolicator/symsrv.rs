@@ -63,7 +63,7 @@ impl Transform for CabExtractFile {
         let content = response
             .bytes()
             .await
-            .map_err(|e| std::io::Error::other(e))?;
+            .map_err(std::io::Error::other)?;
         let mut stdfile = target.primary().try_clone().await?.into_std().await;
         tokio::task::spawn_blocking(move || {
             extract_cab_to_file(std::io::Cursor::new(content.as_ref()), &mut stdfile)
@@ -89,7 +89,7 @@ fn extract_cab_to_file<R: Read + Seek>(
 ) -> std::io::Result<u64> {
     use std::io::Write;
 
-    let mut cabinet = cab::Cabinet::new(source_data).map_err(|e| std::io::Error::other(e))?;
+    let mut cabinet = cab::Cabinet::new(source_data).map_err(std::io::Error::other)?;
     let Some((file_entry_name, _file_extracted_size)) = get_first_file_entry(&mut cabinet) else {
         return Err(std::io::Error::other("empty cab file"));
     };

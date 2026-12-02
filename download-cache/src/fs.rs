@@ -274,11 +274,11 @@ impl OfflineFsCache {
             if dir == root_dir {
                 break;
             }
-            if let Err(e) = tokio::fs::remove_dir(&dir).await {
-                if e.kind() != std::io::ErrorKind::DirectoryNotEmpty {
-                    log::warn!("failed to remove ancestor directory {}: {e}", dir.display());
-                    break;
-                }
+            if let Err(e) = tokio::fs::remove_dir(&dir).await
+                && e.kind() != std::io::ErrorKind::DirectoryNotEmpty
+            {
+                log::warn!("failed to remove ancestor directory {}: {e}", dir.display());
+                break;
             }
         }
         Ok(())
@@ -295,7 +295,7 @@ impl OfflineFsCache {
             return Ok(());
         }
         let overflow = total_bytes - max_bytes;
-        cache_entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        cache_entries.sort_unstable_by_key(|v| v.1);
 
         let to_remove = cache_entries.into_iter().scan(0, |sum, (path, _, size)| {
             if *sum >= overflow {
@@ -364,24 +364,24 @@ impl FsCache {
                     tokio::fs::create_dir_all(&path).await?;
 
                     for (name, f) in associated {
-                        if let Err(e) = f.persist_noclobber(&path.join(&name)) {
-                            if e.error.kind() != std::io::ErrorKind::AlreadyExists {
-                                log::warn!(
-                                    "failed to persist associated file ({name}) to {}: {e}",
-                                    path.display()
-                                );
-                            }
+                        if let Err(e) = f.persist_noclobber(path.join(&name))
+                            && e.error.kind() != std::io::ErrorKind::AlreadyExists
+                        {
+                            log::warn!(
+                                "failed to persist associated file ({name}) to {}: {e}",
+                                path.display()
+                            );
                         }
                     }
 
                     // Move in the primary file last, as we use that to check for cache entry
                     // existence.
                     let primary_path = path.join(PRIMARY_FILE_SUBDIR_NAME);
-                    if let Err(e) = primary.persist_noclobber(&primary_path) {
-                        if e.error.kind() != std::io::ErrorKind::AlreadyExists {
-                            log::warn!("failed to persist to {}: {e}", primary_path.display());
-                            return Err(e.error);
-                        }
+                    if let Err(e) = primary.persist_noclobber(&primary_path)
+                        && e.error.kind() != std::io::ErrorKind::AlreadyExists
+                    {
+                        log::warn!("failed to persist to {}: {e}", primary_path.display());
+                        return Err(e.error);
                     }
 
                     return Ok(Some(CachedFiles::new(path)));

@@ -125,7 +125,7 @@ impl Symbolicator {
 
             let used_modules: std::collections::HashSet<usize> = threads
                 .iter()
-                .flat_map(|t| t)
+                .flatten()
                 .filter_map(|f| f.module_index)
                 .collect();
 
@@ -150,7 +150,7 @@ impl Symbolicator {
                     .map(|(index, module)| {
                         let key = Key {
                             debug_name: module.debug_file.clone(),
-                            debug_id: module.debug_id.clone(),
+                            debug_id: module.debug_id,
                         };
                         ((index, module), key)
                     })
@@ -175,7 +175,7 @@ impl Symbolicator {
                 };
                 for ping_frame in threads
                     .iter_mut()
-                    .flat_map(|t| t)
+                    .flatten()
                     .filter(|f| f.ip != 0 && f.module_index == Some(index))
                 {
                     let offset: u32 = match (ping_frame.ip - module.base_address).try_into() {
@@ -319,7 +319,7 @@ impl Frame {
                     .as_ref()
                     .or(m.debug_file.as_ref())
                     .map(|s| s.to_string());
-                if let Some(base) = m.base_address.as_ref().and_then(|b| parse_hex(&b).ok()) {
+                if let Some(base) = m.base_address.as_ref().and_then(|b| parse_hex(b).ok()) {
                     module_offset = Some(format!("{:#018x}", self.ip - base));
                 }
             }
@@ -439,8 +439,7 @@ impl FrameLimiter {
             range,
             [FrameInfo::Omitted {
                 omitted: total_omitted,
-            }
-            .into()],
+            }],
         );
     }
 }
