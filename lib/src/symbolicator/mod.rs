@@ -29,16 +29,12 @@ pub struct Symbolicator {
 }
 
 impl Symbolicator {
-    pub fn new(
-        config: &Config,
-        _status: &Arc<crate::Status>,
-        only_crashing_thread: bool,
-    ) -> anyhow::Result<Self> {
+    pub fn new(config: &Config, _status: &Arc<crate::Status>) -> anyhow::Result<Self> {
         let helper = FileHelper::new(config)?;
         Ok(Symbolicator {
             symbol_manager: Arc::new(SymbolManager::with_helper(helper)),
             symbol_maps: Default::default(),
-            only_crashing_thread,
+            only_crashing_thread: config.symbolicate.only_crashing_thread,
         })
     }
 

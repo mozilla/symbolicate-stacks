@@ -6,6 +6,8 @@ pub struct Config {
     #[serde(default)]
     pub worker_threads: WorkerThreads,
     pub cache: Cache,
+    #[serde(default)]
+    pub symbolicate: Symbolicate,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -68,4 +70,10 @@ impl Default for SymbolServers {
             concurrency: default_concurrent_downloads(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Symbolicate {
+    #[serde(default)]
+    pub only_crashing_thread: bool,
 }

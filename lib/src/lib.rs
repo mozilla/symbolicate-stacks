@@ -10,7 +10,6 @@ pub mod status;
 mod symbolicator;
 
 const APP_USER_AGENT: &str = "symbolicate-stacks/1.0";
-const ONLY_SYMBOLICATE_CRASHING_THREAD: bool = true;
 
 pub struct SymbolicateStacks {
     pub status: Arc<Status>,
@@ -20,7 +19,7 @@ pub struct SymbolicateStacks {
 impl SymbolicateStacks {
     pub fn new(config: Config) -> anyhow::Result<Self> {
         let status = Arc::new(Status::new(&config));
-        let symbolicator = Symbolicator::new(&config, &status, ONLY_SYMBOLICATE_CRASHING_THREAD)?;
+        let symbolicator = Symbolicator::new(&config, &status)?;
         Ok(Self {
             status,
             symbolicator,
@@ -95,7 +94,9 @@ fn str_or_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::
         }
 
         fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-            v.parse().map(Some).map_err(|_| E::invalid_value(serde::de::Unexpected::Str(&v), &"string containing a u64"))
+            v.parse().map(Some).map_err(|_| {
+                E::invalid_value(serde::de::Unexpected::Str(&v), &"string containing a u64")
+            })
         }
 
         fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {

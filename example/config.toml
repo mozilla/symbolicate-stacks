@@ -22,3 +22,8 @@ directory = "symbolicate_cache"
 ## evicted based on associated release channel (the preference being to keep
 ## files associated with longer-lived channels).
 fs_size_limit_gb = 30
+
+[symbolicate]
+## Whether to only symbolicate the crashing thread (rather than symbolicating
+## all threads).
+only_crashing_thread = false
