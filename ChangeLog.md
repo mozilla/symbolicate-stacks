@@ -1,6 +1,8 @@
 ## [Unreleased]
 - Add a `symbolicate.only_crashing_thread` configuration value, and default to always symbolicating
   all threads.
+- Add a `symbolicate.frame_limit` configuration value for configuring the frame limits at runtime.
+  These values were previously hard-coded. The default value matches the previous behavior.
 
 ## [0.4.0] - 2026-11-20
 - Allow configuration to be passed on the command line.

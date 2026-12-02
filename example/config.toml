@@ -27,3 +27,10 @@ fs_size_limit_gb = 30
 ## Whether to only symbolicate the crashing thread (rather than symbolicating
 ## all threads).
 only_crashing_thread = false
+## Limits to the number of frames to symbolicate, relative to a traceback
+## ("top" being the innermost frame). The rest of the frames are omitted. 
+## May be one of "none", a single number indicating the top frame limit, or a
+## table with "top" and "bottom" numbers. 
+##
+## The top frame limit should be at least 10 for siggen to work properly.
+frame_limit = { top = 50, bottom = 50 }

@@ -48,7 +48,7 @@ pub enum WorkerThreads {
     Exact(usize),
 }
 
-fn default_concurrent_downloads() -> usize {
+const fn default_concurrent_downloads() -> usize {
     4
 }
 
@@ -76,4 +76,25 @@ impl Default for SymbolServers {
 pub struct Symbolicate {
     #[serde(default)]
     pub only_crashing_thread: bool,
+    #[serde(default)]
+    pub frame_limit: FrameLimit,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub enum FrameLimit {
+    #[serde(rename = "none")]
+    None,
+    #[serde(untagged)]
+    Top(usize),
+    #[serde(untagged)]
+    TopAndBottom { top: usize, bottom: usize },
+}
+
+impl Default for FrameLimit {
+    fn default() -> Self {
+        FrameLimit::TopAndBottom {
+            top: 50,
+            bottom: 50,
+        }
+    }
 }

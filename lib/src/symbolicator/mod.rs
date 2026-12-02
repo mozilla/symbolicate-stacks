@@ -1,5 +1,5 @@
 use super::Config;
-use crate::config::SymbolServers;
+use crate::config::{FrameLimit, SymbolServers, Symbolicate};
 use anyhow::Context;
 use debugid::DebugId;
 use download_cache::fs::FsCache;
@@ -15,17 +15,10 @@ mod breakpad;
 mod symbol_maps;
 mod symsrv;
 
-// Limits to the top and bottom frames, relative to a traceback ("top" being the innermost frame).
-// The rest of the frames are omitted. MAX_TOP_FRAMES should be at least 10 for siggen to work
-// properly.
-const MAX_TOP_FRAMES: usize = 50;
-const MAX_BOTTOM_FRAMES: usize = 50;
-const MAX_FRAMES: usize = MAX_TOP_FRAMES + MAX_BOTTOM_FRAMES;
-
 pub struct Symbolicator {
     symbol_manager: Arc<SymbolManager<FileHelper>>,
     symbol_maps: symbol_maps::SymbolMaps,
-    only_crashing_thread: bool,
+    config: Symbolicate,
 }
 
 impl Symbolicator {
@@ -34,7 +27,7 @@ impl Symbolicator {
         Ok(Symbolicator {
             symbol_manager: Arc::new(SymbolManager::with_helper(helper)),
             symbol_maps: Default::default(),
-            only_crashing_thread: config.symbolicate.only_crashing_thread,
+            config: config.symbolicate.clone(),
         })
     }
 
@@ -47,7 +40,8 @@ impl Symbolicator {
         // Spawn a task to ensure that all calls to symbolicate are executed concurrently, which
         // avoids potential deadlock if the cache limit is reached (sequencing would introduce
         // unnecessary execution dependencies).
-        let only_crashing_thread = self.only_crashing_thread;
+        let only_crashing_thread = self.config.only_crashing_thread;
+        let frame_limiter = FrameLimiter::new(self.config.frame_limit);
         tokio::spawn(async move {
             let mut stack_traces =
                 match serde_json::from_str::<json::StackTraces>(&stack_traces_json) {
@@ -124,19 +118,9 @@ impl Symbolicator {
                 }
             };
 
-            // Limit thread frames to MAX_FRAMES.
-            for t in &mut threads {
-                if t.len() > MAX_FRAMES {
-                    let to_omit = t.len() - MAX_FRAMES;
-                    t.splice(
-                        MAX_TOP_FRAMES..(MAX_TOP_FRAMES + to_omit),
-                        [Frame {
-                            ip: 0,
-                            module_index: None,
-                            info: vec![FrameInfo::Omitted { omitted: to_omit }],
-                        }],
-                    );
-                }
+            // Limit thread frames to process
+            if let Some(limiter) = &frame_limiter {
+                threads.iter_mut().for_each(|frames| limiter.limit(frames));
             }
 
             let used_modules: std::collections::HashSet<usize> = threads
@@ -252,31 +236,11 @@ impl Symbolicator {
                         .flat_map(|f| f.into_frame_info(&stack_traces.modules))
                         .collect();
 
-                    // Limit combined frames to MAX_FRAMES again. Symbolication may have introduced
-                    // more inlined frames after the first pass. We do the first pass as an optimization to
-                    // avoid unnecessary frame lookups.
-                    if frames.len() > MAX_FRAMES {
-                        let to_omit = frames.len() - MAX_FRAMES;
-                        // If there is already an `omitted` entry, it is guaranteed to be in the
-                        // discarded range, because `into_frame_info` always produces at least one
-                        // value and we are using the same top/bottom limits (i.e., the original
-                        // `MAX_TOP_FRAMES` will expand to at least `MAX_TOP_FRAMES` here which
-                        // will not have an omitted value, and likewise for the
-                        // `MAX_BOTTOM_FRAMES`.
-                        let total_omitted: usize = frames
-                            [MAX_TOP_FRAMES..(MAX_TOP_FRAMES + to_omit)]
-                            .iter()
-                            .map(|info| match info {
-                                FrameInfo::Omitted { omitted } => *omitted,
-                                _ => 1,
-                            })
-                            .sum();
-                        frames.splice(
-                            MAX_TOP_FRAMES..(MAX_TOP_FRAMES + to_omit),
-                            [FrameInfo::Omitted {
-                                omitted: total_omitted,
-                            }],
-                        );
+                    // Limit combined frames again. Symbolication may have introduced more inlined
+                    // frames after the first pass. We do the first pass as an optimization to avoid
+                    // unnecessary frame lookups.
+                    if let Some(limiter) = &frame_limiter {
+                        limiter.limit_after_symbolication(&mut frames);
                     }
 
                     ThreadInfo { frames }
@@ -414,6 +378,71 @@ pub enum FrameInfo {
         #[serde(skip_serializing_if = "Option::is_none")]
         line: Option<u32>,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FrameLimiter {
+    max_frames: usize,
+    keep_top: usize,
+}
+
+impl FrameLimiter {
+    pub fn new(frame_limit: FrameLimit) -> Option<Self> {
+        match frame_limit {
+            FrameLimit::None => None,
+            FrameLimit::Top(n) => Some(Self {
+                max_frames: n,
+                keep_top: n,
+            }),
+            FrameLimit::TopAndBottom { top, bottom } => Some(Self {
+                max_frames: top + bottom,
+                keep_top: top,
+            }),
+        }
+    }
+
+    pub fn limit(&self, frames: &mut Vec<Frame>) {
+        if frames.len() <= self.max_frames {
+            return;
+        }
+
+        let to_omit = frames.len() - self.max_frames;
+        frames.splice(
+            self.keep_top..(self.keep_top + to_omit),
+            [Frame {
+                ip: 0,
+                module_index: None,
+                info: vec![FrameInfo::Omitted { omitted: to_omit }],
+            }],
+        );
+    }
+
+    pub fn limit_after_symbolication(&self, frame_infos: &mut Vec<FrameInfo>) {
+        if frame_infos.len() <= self.max_frames {
+            return;
+        }
+
+        let to_omit = frame_infos.len() - self.max_frames;
+        let range = self.keep_top..(self.keep_top + to_omit);
+        // If there is already an `omitted` entry, it is guaranteed to be in the discarded range,
+        // because `into_frame_info` always produces at least one value and we are using the same
+        // top/bottom limits (i.e., the original `keep_top` will expand to at least `keep_top`
+        // entries here (which will not have omitted values), and likewise for trailing frames.
+        let total_omitted: usize = frame_infos[range.clone()]
+            .iter()
+            .map(|info| match info {
+                FrameInfo::Omitted { omitted } => *omitted,
+                _ => 1,
+            })
+            .sum();
+        frame_infos.splice(
+            range,
+            [FrameInfo::Omitted {
+                omitted: total_omitted,
+            }
+            .into()],
+        );
+    }
 }
 
 fn parse_hex(s: &str) -> anyhow::Result<usize> {
