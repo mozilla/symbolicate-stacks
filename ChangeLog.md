@@ -1,4 +1,9 @@
 ## [Unreleased]
+- If a symbol file fails to load, continue to process other frames. Previously, this would prevent
+  any frames from being returned.
+- Nest inline frames in the `inlines` field for top-level frames in the output. Previously, these
+  inline frames would not be nested, and would instead appear before the top-level frame (where they
+  would be in the call stack if they hadn't been inlined).
 
 ## [0.5.0] - 2026-12-02
 - Add a `symbolicate.only_crashing_thread` configuration value, and default to always symbolicating

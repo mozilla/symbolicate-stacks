@@ -170,7 +170,8 @@ impl Symbolicator {
                             }
                             eref = e.source();
                         }
-                        return Err(e.into());
+                        log::warn!("{e}");
+                        continue 'modules;
                     }
                 };
                 for ping_frame in threads
@@ -197,7 +198,7 @@ impl Symbolicator {
                             let (function, file_path, line) = f
                                 .map(|f| (f.function, f.file_path, f.line_number))
                                 .unwrap_or_default();
-                            FrameInfo::Symbol {
+                            SymbolFrameInfo {
                                 offset: Some(format!("{:#018x}", ping_frame.ip)),
                                 module: module
                                     .filename
@@ -215,13 +216,15 @@ impl Symbolicator {
                             }
                         };
 
-                        if let Some(FramesLookupResult::Available(frames)) = frames {
-                            ping_frame.info = frames
-                                .into_iter()
-                                .map(|f| create_frame_info(Some(f)))
-                                .collect();
+                        if let Some(FramesLookupResult::Available(mut frames)) = frames {
+                            if let Some(outer) = frames.pop() {
+                                ping_frame.info = Some(FrameInfo::Symbol {
+                                    symbol_frame_info: create_frame_info(Some(outer)),
+                                    inlines: frames.into_iter().map(|f| create_frame_info(Some(f))).collect()
+                                });
+                            }
                         } else {
-                            ping_frame.info = vec![create_frame_info(None)];
+                            ping_frame.info = Some(FrameInfo::Symbol { symbol_frame_info: create_frame_info(None), inlines: vec![] });
                         }
                     }
                 }
@@ -231,17 +234,10 @@ impl Symbolicator {
             let threads = threads
                 .into_iter()
                 .map(|t| {
-                    let mut frames: Vec<FrameInfo> = t
+                    let frames: Vec<FrameInfo> = t
                         .into_iter()
-                        .flat_map(|f| f.into_frame_info(&stack_traces.modules))
+                        .map(|f| f.into_frame_info(&stack_traces.modules))
                         .collect();
-
-                    // Limit combined frames again. Symbolication may have introduced more inlined
-                    // frames after the first pass. We do the first pass as an optimization to avoid
-                    // unnecessary frame lookups.
-                    if let Some(limiter) = &frame_limiter {
-                        limiter.limit_after_symbolication(&mut frames);
-                    }
 
                     ThreadInfo { frames }
                 })
@@ -301,7 +297,7 @@ struct Module {
 struct Frame {
     ip: usize,
     module_index: Option<usize>,
-    info: Vec<FrameInfo>,
+    info: Option<FrameInfo>,
 }
 
 impl Frame {
@@ -309,8 +305,8 @@ impl Frame {
     /// info was populated.
     ///
     /// This is guaranteed to return a non-empty Vec.
-    pub fn into_frame_info(self, modules: &[json::Module]) -> Vec<FrameInfo> {
-        if self.info.is_empty() {
+    pub fn into_frame_info(self, modules: &[json::Module]) -> FrameInfo {
+        self.info.unwrap_or_else(|| {
             let mut module = None;
             let mut module_offset = None;
             if let Some(m) = self.module_index.and_then(|i| modules.get(i)) {
@@ -323,18 +319,19 @@ impl Frame {
                     module_offset = Some(format!("{:#018x}", self.ip - base));
                 }
             }
-            vec![FrameInfo::Symbol {
-                offset: Some(format!("{:#018x}", self.ip)),
-                module,
-                module_offset,
-                function: None,
-                function_offset: None,
-                file: None,
-                line: None,
-            }]
-        } else {
-            self.info
-        }
+            FrameInfo::Symbol {
+                symbol_frame_info: SymbolFrameInfo {
+                    offset: Some(format!("{:#018x}", self.ip)),
+                    module,
+                    module_offset,
+                    function: None,
+                    function_offset: None,
+                    file: None,
+                    line: None,
+                },
+                inlines: vec![],
+            }
+        })
     }
 }
 
@@ -354,6 +351,24 @@ pub struct ThreadInfo {
 }
 
 #[derive(Debug, serde::Serialize)]
+pub struct SymbolFrameInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module_offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+}
+
+#[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 pub enum FrameInfo {
     Omitted {
@@ -363,20 +378,10 @@ pub enum FrameInfo {
         error: String,
     },
     Symbol {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        offset: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        module: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        module_offset: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        function: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        function_offset: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        file: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        line: Option<u32>,
+        #[serde(flatten)]
+        symbol_frame_info: SymbolFrameInfo,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        inlines: Vec<SymbolFrameInfo>,
     },
 }
 
@@ -412,33 +417,7 @@ impl FrameLimiter {
             [Frame {
                 ip: 0,
                 module_index: None,
-                info: vec![FrameInfo::Omitted { omitted: to_omit }],
-            }],
-        );
-    }
-
-    pub fn limit_after_symbolication(&self, frame_infos: &mut Vec<FrameInfo>) {
-        if frame_infos.len() <= self.max_frames {
-            return;
-        }
-
-        let to_omit = frame_infos.len() - self.max_frames;
-        let range = self.keep_top..(self.keep_top + to_omit);
-        // If there is already an `omitted` entry, it is guaranteed to be in the discarded range,
-        // because `into_frame_info` always produces at least one value and we are using the same
-        // top/bottom limits (i.e., the original `keep_top` will expand to at least `keep_top`
-        // entries here (which will not have omitted values), and likewise for trailing frames.
-        let total_omitted: usize = frame_infos[range.clone()]
-            .iter()
-            .map(|info| match info {
-                FrameInfo::Omitted { omitted } => *omitted,
-                _ => 1,
-            })
-            .sum();
-        frame_infos.splice(
-            range,
-            [FrameInfo::Omitted {
-                omitted: total_omitted,
+                info: Some(FrameInfo::Omitted { omitted: to_omit }),
             }],
         );
     }
@@ -460,7 +439,7 @@ impl From<json::Frame<'_>> for Frame {
             Ok(ip) => ret.ip = ip,
             Err(e) => {
                 log::error!("{e:#}");
-                ret.info.push(FrameInfo::Error {
+                ret.info = Some(FrameInfo::Error {
                     error: format!("{e}"),
                 });
             }
