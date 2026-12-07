@@ -1,8 +1,8 @@
 # symbolicate-stacks
 
-This program reads annotations for crash pings and reports, and symbolicates stack traces contained
-within. It provides records compatible with the [siggen schema][] so that they may be fed directly
-into siggen to create a signature.
+This program reads and symbolicates the content of the StackTraces annotation from crash pings and
+reports. It provides output compatible with the [siggen schema][] so that, with additional keys
+added, it may be fed directly into siggen to create a signature.
 
 The program downloads symbol files to perform symbolication if they are missing, and caches them for
 future use.
@@ -42,16 +42,13 @@ file (if any), taking precedence.
 
 ## Input
 
-The input is a JSON document containing crash annotations (in the same format as is used for
-annotations stored alongside crashes in Firefox). Additionally, the input annotation keys may
-arbitrarily be either snake_case or CamelCase (the former is a bit more conventional to use in,
-e.g., SQL queries).
+The input may be a JSON document matching the StackTraces crash annotation contents, or the output
+of the minidump-stackwalk program. These formats are very similar, but do deviate slightly.
 
 ## Output
 
-The output is a JSON document compatible with the [siggen schema][]. It contains as much information
-as possible from the input annotations (i.e., the program supports reading the annotations necessary
-to populate the fields for siggen).
+The output is a JSON document with keys compatible with the [siggen schema][]. Specifically, this
+includes the `reason`, `crashing_thread`, and `threads` keys of the schema.
 
 ## Logging
 
@@ -65,17 +62,6 @@ with additional non-flag command-line arguments. If no config file is specified,
 used if it exists.
 
 See [example/config.toml](example/config.toml) for a commented file showing all configuration options.
-
-## [run.py](example/run.py) Example
-
-This python script will download crash pings from live tables, process, and upload the results.
-Execute it directly for `uv` to automatically install dependencies. Note that you need proper
-bigquery credentials configured to have access to the tables. It also requires the
-`symbolicate-stacks` binary to be executable (in `PATH`), and as such the working directory also
-needs a `config.toml` (the configuration is not explicitly specified).
-
-This script is not meant for production use: it merely showcases a method of using
-`symbolicate-stacks`.
 
 [siggen schema]: https://github.com/mozilla-services/socorro-siggen#signature-generation-crash-data-schema
 [env_logger docs]: https://docs.rs/env_logger/latest/env_logger/index.html#enabling-logging

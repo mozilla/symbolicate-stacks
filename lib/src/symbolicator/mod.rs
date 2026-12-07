@@ -1,5 +1,6 @@
 use super::Config;
 use crate::config::{FrameLimit, SymbolServers, Symbolicate};
+use crate::input::{self, deserialize_stacktraces};
 use anyhow::Context;
 use debugid::DebugId;
 use download_cache::fs::FsCache;
@@ -44,7 +45,7 @@ impl Symbolicator {
         let frame_limiter = FrameLimiter::new(self.config.frame_limit);
         tokio::spawn(async move {
             let mut stack_traces =
-                match serde_json::from_str::<json::StackTraces>(&stack_traces_json) {
+                match deserialize_stacktraces(&stack_traces_json) {
                     Ok(st) => st,
                     Err(e) => {
                         log::error!("failed to parse stack traces: {e:#}");
@@ -52,16 +53,7 @@ impl Symbolicator {
                     }
                 };
 
-            // Temporary workaround for https://bugzilla.mozilla.org/show_bug.cgi?id=1954819
-            // Firefox only configures minidump-analyzer to include all threads for crashes
-            // identified as hangs. They are far less common than normal crashes, for which only
-            // the crashing thread is included (and the crash_thread index is 0). Default to 0 here
-            // to be able to process the old data with potentially missing `crash_thread` values.
-            if stack_traces.crash_thread.is_none() {
-                stack_traces.crash_thread = Some(0);
-            }
-
-            fn thread_frames(t: json::Thread<'_>) -> Vec<Frame> {
+            fn thread_frames(t: input::Thread<'_>) -> Vec<Frame> {
                 t.frames.into_iter().map(Frame::from).collect()
             }
 
@@ -72,12 +64,12 @@ impl Symbolicator {
                     .map(Memo::new)
                     .collect::<Vec<_>>();
 
-                if let Some(mut ind) = stack_traces.crash_thread {
+                if let Some(mut ind) = stack_traces.crash_info.crash_thread {
                     // Add an empty thread and adjust the crash thread if out-of-bounds
                     if ind >= threads.len() {
                         log::debug!("crashing thread index out of bounds: creating a new thread with no frames as the crashing thread");
                         ind = threads.len();
-                        stack_traces.crash_thread = Some(ind);
+                        stack_traces.crash_info.crash_thread = Some(ind);
                         threads.push(Memo::output(vec![]));
                     }
 
@@ -85,6 +77,7 @@ impl Symbolicator {
                     let frames = threads[ind].get(thread_frames);
                     if frames.is_empty() {
                         if let Some(ip) = stack_traces
+                            .crash_info
                             .crash_address
                             .as_ref()
                             .and_then(|s| parse_hex(s).ok())
@@ -100,7 +93,7 @@ impl Symbolicator {
                 }
 
                 if only_crashing_thread {
-                    if let Some(ind) = stack_traces.crash_thread {
+                    if let Some(ind) = stack_traces.crash_info.crash_thread {
                         threads
                             .into_iter()
                             .nth(ind)
@@ -244,8 +237,8 @@ impl Symbolicator {
                 .collect();
 
             Ok(Symbolicated {
-                reason: stack_traces.crash_type.map(|s| s.into_owned()),
-                crashing_thread: only_crashing_thread.then_some(0).or(stack_traces.crash_thread),
+                reason: stack_traces.crash_info.crash_type.map(|s| s.into_owned()),
+                crashing_thread: only_crashing_thread.then_some(0).or(stack_traces.crash_info.crash_thread),
                 threads,
             })
         })
@@ -305,7 +298,7 @@ impl Frame {
     /// info was populated.
     ///
     /// This is guaranteed to return a non-empty Vec.
-    pub fn into_frame_info(self, modules: &[json::Module]) -> FrameInfo {
+    pub fn into_frame_info(self, modules: &[input::Module]) -> FrameInfo {
         self.info.unwrap_or_else(|| {
             let mut module = None;
             let mut module_offset = None;
@@ -428,8 +421,8 @@ fn parse_hex(s: &str) -> anyhow::Result<usize> {
         .with_context(|| format!("parsing {s} as hex"))
 }
 
-impl From<json::Frame<'_>> for Frame {
-    fn from(value: json::Frame) -> Self {
+impl From<input::Frame<'_>> for Frame {
+    fn from(value: input::Frame) -> Self {
         let mut ret = Frame {
             ip: 0,
             module_index: value.module_index,
@@ -448,10 +441,10 @@ impl From<json::Frame<'_>> for Frame {
     }
 }
 
-impl TryFrom<&json::Module<'_>> for Module {
+impl TryFrom<&input::Module<'_>> for Module {
     type Error = anyhow::Error;
 
-    fn try_from(value: &json::Module<'_>) -> Result<Self, Self::Error> {
+    fn try_from(value: &input::Module<'_>) -> Result<Self, Self::Error> {
         Ok(Module {
             base_address: parse_hex(
                 value
@@ -764,63 +757,5 @@ impl FileAndPathHelper for FileHelper {
         >,
     > {
         Box::pin(async move { self.do_load_file(location).await })
-    }
-}
-
-mod json {
-    use serde::Deserialize;
-    use std::borrow::Cow;
-
-    // Android stack traces are camelCase rather than snake_case (bug 1931891 should fix this), so
-    // we use aliases where necessary.
-
-    #[derive(Debug, Default, Deserialize)]
-    pub struct StackTraces<'a> {
-        #[serde(alias = "crashAddress", default)]
-        pub crash_address: Option<String>,
-        #[serde(alias = "crashThread", default)]
-        pub crash_thread: Option<usize>,
-        #[serde(alias = "crashType", default)]
-        pub crash_type: Option<Cow<'a, str>>,
-        #[serde(borrow, default)]
-        pub modules: Vec<Module<'a>>,
-        #[serde(default)]
-        pub threads: Vec<Thread<'a>>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    pub struct Module<'a> {
-        #[serde(alias = "baseAddress", default)]
-        pub base_address: Option<Cow<'a, str>>,
-        #[serde(alias = "endAddress", default)]
-        #[allow(unused)]
-        pub end_address: Option<Cow<'a, str>>,
-        #[serde(default)]
-        pub filename: Option<Cow<'a, str>>,
-        #[serde(alias = "codeId", default)]
-        #[allow(unused)]
-        pub code_id: Option<Cow<'a, str>>,
-        #[serde(alias = "debugFile", default)]
-        pub debug_file: Option<Cow<'a, str>>,
-        #[serde(alias = "debugId", default)]
-        pub debug_id: Option<Cow<'a, str>>,
-        #[serde(default)]
-        #[allow(unused)]
-        pub version: Option<Cow<'a, str>>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    pub struct Thread<'a> {
-        #[serde(borrow, default)]
-        pub frames: Vec<Frame<'a>>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    pub struct Frame<'a> {
-        pub ip: Cow<'a, str>,
-        #[serde(alias = "moduleIndex", default)]
-        pub module_index: Option<usize>,
-        #[allow(unused)]
-        pub trust: Cow<'a, str>,
     }
 }
