@@ -1,4 +1,6 @@
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-08
 - If a symbol file fails to load, continue to process other frames. Previously, this would prevent
   any frames from being returned.
 - Nest inline frames in the `inlines` field for top-level frames in the output. Previously, these
@@ -34,7 +36,8 @@
 ## [0.1.0] - 2026-09-02
 - Initial release.
 
-[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.5.0...HEAD
+[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.6.0...HEAD
+[0.6.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.2.0...0.3.0
