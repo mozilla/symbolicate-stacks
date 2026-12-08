@@ -6,10 +6,11 @@
 - Nest inline frames in the `inlines` field for top-level frames in the output. Previously, these
   inline frames would not be nested, and would instead appear before the top-level frame (where they
   would be in the call stack if they hadn't been inlined).
-- Change the input/output format of the program. Now, the input is only the _content_ of the
-  `StackTraces` annotation or the output from `minidump-stackwalk` (which are very similar formats).
-  The output now only contains the fields relevant to signature genration: `reason`,
-  `crashing_thread`, and `threads`.
+- Change the input/output format of the program. Now, the input may be the _content_ of the
+  `StackTraces` annotation or, the output from `minidump-stackwalk` (which are very similar
+  formats).  A crash annotations file (with the `StackTraces` key) is still supported.  The output
+  now only contains the fields relevant to signature genration: `reason`, `crashing_thread`, and
+  `threads`.
 
 ## [0.5.0] - 2026-12-02
 - Add a `symbolicate.only_crashing_thread` configuration value, and default to always symbolicating

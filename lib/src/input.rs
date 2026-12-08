@@ -4,6 +4,10 @@
 //! the minidump-stackwalk output. These are similar enough that the formats are parsed under one
 //! merged representation, at the cost of the parser being more permissive than it needs to be for
 //! each.
+//!
+//! Aside from accepting both formats directly, this also supports reading from a crash annotations
+//! JSON file (with a `StackTraces` entry which contains a string of JSON in the appropriate
+//! format).
 
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -12,41 +16,87 @@ use std::collections::HashMap;
 // Android stack traces are camelCase rather than snake_case (bug 1931891 should fix this), so
 // we use aliases where necessary.
 
-/// Deserialize a StackTraces object.
-///
-/// This does some post-processing to normalize the data between different formats, so this should
-/// be used rather than directly deserializing the type.
-pub fn deserialize_stacktraces<'a>(input: &'a str) -> serde_json::Result<StackTraces<'a>> {
-    let mut stacktraces: StackTraces<'a> = serde_json::from_str(input)?;
-    if let Some(crash_info) = stacktraces.minidump_stackwalk_crash_info.take() {
-        stacktraces.crash_info = crash_info;
+#[derive(Debug)]
+pub enum Input<'a> {
+    StackTraces(StackTraces<'a>),
+    Annotations(Annotations<'a>),
+}
+
+impl Default for Input<'_> {
+    fn default() -> Self {
+        Self::StackTraces(Default::default())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Annotations<'a> {
+    #[serde(rename = "StackTraces", default)]
+    stack_traces: Option<Cow<'a, str>>,
+}
+
+impl<'a> Input<'a> {
+    /// Read the Input from a string.
+    pub fn from_str(s: &'a str) -> serde_json::Result<Self> {
+        // Peek at the JSON keys to determine the parse path.
+        // This allows us to give a better error message, since the annotations parse path will
+        // accept any object.
+        let value: serde_json::Map<String, serde_json::Value> = serde_json::from_str(s)?;
+
+        Ok(
+            if value.contains_key("modules") || value.contains_key("threads") {
+                Self::StackTraces(serde_json::from_str(s)?)
+            } else {
+                Self::Annotations(serde_json::from_str(s)?)
+            },
+        )
     }
 
-    let module_indices: HashMap<&str, usize> = stacktraces
-        .modules
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| m.filename.as_deref().map(|f| (f, i)))
-        .collect();
+    /// Deserialize a StackTraces object.
+    ///
+    /// This does some post-processing to normalize the data between different formats, so this should
+    /// be used rather than directly deserializing the type.
+    pub fn stack_traces<'b>(&'b mut self) -> serde_json::Result<StackTraces<'b>> {
+        let mut stacktraces = match self {
+            Input::StackTraces(s) => std::mem::take(s),
+            Input::Annotations(a) => {
+                if let Some(stack_traces) = &mut a.stack_traces {
+                    serde_json::from_str(stack_traces)?
+                } else {
+                    Default::default()
+                }
+            }
+        };
 
-    for frame in stacktraces
-        .threads
-        .iter_mut()
-        .flat_map(|t| t.frames.iter_mut())
-    {
-        if let (Some(module), None) = (frame.module.as_ref(), frame.module_index) {
-            frame.module_index = module_indices.get(module.as_ref()).copied();
+        if let Some(crash_info) = stacktraces.minidump_stackwalk_crash_info.take() {
+            stacktraces.crash_info = crash_info;
         }
+
+        let module_indices: HashMap<&str, usize> = stacktraces
+            .modules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.filename.as_deref().map(|f| (f, i)))
+            .collect();
+
+        for frame in stacktraces
+            .threads
+            .iter_mut()
+            .flat_map(|t| t.frames.iter_mut())
+        {
+            if let (Some(module), None) = (frame.module.as_ref(), frame.module_index) {
+                frame.module_index = module_indices.get(module.as_ref()).copied();
+            }
+        }
+
+        // Temporary workaround for https://bugzilla.mozilla.org/show_bug.cgi?id=1954819
+        // Firefox only configures minidump-analyzer to include all threads for crashes
+        // identified as hangs. They are far less common than normal crashes, for which only
+        // the crashing thread is included (and the crash_thread index is 0). Default to 0 here
+        // to be able to process the old data with potentially missing `crash_thread` values.
+        stacktraces.crash_info.crash_thread.get_or_insert_default();
+
+        Ok(stacktraces)
     }
-
-    // Temporary workaround for https://bugzilla.mozilla.org/show_bug.cgi?id=1954819
-    // Firefox only configures minidump-analyzer to include all threads for crashes
-    // identified as hangs. They are far less common than normal crashes, for which only
-    // the crashing thread is included (and the crash_thread index is 0). Default to 0 here
-    // to be able to process the old data with potentially missing `crash_thread` values.
-    stacktraces.crash_info.crash_thread.get_or_insert_default();
-
-    Ok(stacktraces)
 }
 
 #[derive(Debug, Default, Deserialize)]

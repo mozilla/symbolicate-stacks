@@ -154,10 +154,14 @@ fn run_with_symbolicator<F: AsyncFnOnce(&Arc<SymbolicateStacks>)>(
 }
 
 fn main() {
-    env_logger::builder()
+    let mut builder = env_logger::builder();
+    builder
         .filter_level(log::LevelFilter::Warn)
-        .parse_default_env()
-        .init();
+        .parse_default_env();
+    if std::env::var_os("RUST_LOG_FORMAT") == Some("simple".into()) {
+        builder.format(|buf, record| writeln!(buf, "{}: {}", record.level(), record.args()));
+    }
+    builder.init();
 
     let cli = Cli::parse();
 

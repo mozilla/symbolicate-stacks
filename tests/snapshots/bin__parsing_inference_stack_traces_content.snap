@@ -1,0 +1,5 @@
+---
+source: tests/bin.rs
+expression: "String::from_utf8(output.stderr).unwrap()"
+---
+ERROR: failed to parse stack traces: invalid type: integer `100`, expected a sequence at line 1 column 15

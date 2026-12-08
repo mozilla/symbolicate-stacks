@@ -1,6 +1,6 @@
 use super::Config;
 use crate::config::{FrameLimit, SymbolServers, Symbolicate};
-use crate::input::{self, deserialize_stacktraces};
+use crate::input;
 use anyhow::Context;
 use debugid::DebugId;
 use download_cache::fs::FsCache;
@@ -44,8 +44,15 @@ impl Symbolicator {
         let only_crashing_thread = self.config.only_crashing_thread;
         let frame_limiter = FrameLimiter::new(self.config.frame_limit);
         tokio::spawn(async move {
+            let mut input = match input::Input::from_str(&stack_traces_json) {
+                Ok(i) => i,
+                Err(e) => {
+                    log::error!("failed to parse stack traces: {e:#}");
+                    Default::default()
+                }
+            };
             let mut stack_traces =
-                match deserialize_stacktraces(&stack_traces_json) {
+                match input.stack_traces() {
                     Ok(st) => st,
                     Err(e) => {
                         log::error!("failed to parse stack traces: {e:#}");

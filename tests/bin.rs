@@ -144,3 +144,38 @@ cache.directory = "{cachedir}""#,
 
     mock.assert();
 }
+
+/// Tests that parsing infers the format based on keys (and logs accordingly).
+#[test]
+fn parsing_inference() {
+    // If we just pass an arbitrary object that doesn't look like the stack traces content, it will
+    // parse successfully as crash annotations (since the `StackTraces` key is optional).
+    //
+    // Check that objects that look like stack traces content or crash annotations are parsed
+    // accordingly and have errors specific to those formats.
+    let inputs = [
+        ("stack_traces_content", r#"{"threads": 100}"#),
+        ("crash_annotations", r#"{"StackTraces": 100}"#),
+        ("other", "{}"),
+    ];
+
+    for (case, data) in inputs {
+        let mut child = command()
+            .arg("symbol_servers={}")
+            .arg(format!(r#"cache.directory = "{TESTDATA}/cache""#))
+            .env("RUST_LOG_FORMAT", "simple")
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        write!(input, "{}", data).unwrap();
+        drop(input);
+
+        let output = child.wait_with_output().unwrap();
+        // The output will always succeed with a default output, but the stderr is what we care about.
+        assert!(output.status.success());
+        insta::assert_snapshot!(
+            format!("parsing_inference_{case}"),
+            String::from_utf8(output.stderr).unwrap()
+        );
+    }
+}
