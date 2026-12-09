@@ -9,6 +9,7 @@
 //! JSON file (with a `StackTraces` entry which contains a string of JSON in the appropriate
 //! format).
 
+use anyhow::Context;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -36,7 +37,7 @@ pub struct Annotations<'a> {
 
 impl<'a> Input<'a> {
     /// Read the Input from a string.
-    pub fn from_str(s: &'a str) -> serde_json::Result<Self> {
+    pub fn from_str(s: &'a str) -> anyhow::Result<Self> {
         // Peek at the JSON keys to determine the parse path.
         // This allows us to give a better error message, since the annotations parse path will
         // accept any object.
@@ -44,9 +45,9 @@ impl<'a> Input<'a> {
 
         Ok(
             if value.contains_key("modules") || value.contains_key("threads") {
-                Self::StackTraces(serde_json::from_str(s)?)
+                Self::StackTraces(serde_json::from_str(s).context("parsing as stack traces")?)
             } else {
-                Self::Annotations(serde_json::from_str(s)?)
+                Self::Annotations(serde_json::from_str(s).context("parsing as annotations")?)
             },
         )
     }
@@ -68,7 +69,7 @@ impl<'a> Input<'a> {
         };
 
         if let Some(crash_info) = stacktraces.minidump_stackwalk_crash_info.take() {
-            stacktraces.crash_info = crash_info;
+            stacktraces.crash_info = crash_info.into();
         }
 
         let module_indices: HashMap<&str, usize> = stacktraces
@@ -104,46 +105,41 @@ pub struct StackTraces<'a> {
     #[serde(flatten)]
     pub crash_info: CrashInfo<'a>,
     #[serde(rename = "crash_info", default)]
-    minidump_stackwalk_crash_info: Option<CrashInfo<'a>>,
+    minidump_stackwalk_crash_info: Option<StackwalkCrashInfo<'a>>,
     #[serde(borrow, default)]
     pub modules: Vec<Module<'a>>,
     #[serde(default)]
     pub threads: Vec<Thread<'a>>,
 }
 
-/// The combination of aliases here and duplication with flattening in `StackTraces` covers both the
-/// crash annotation and minidump-stackwalk cases.
-///
-/// For minidump-stackwalk, at the top level we expect
-/// ```json
-/// {
-///   ...
-///   "crash_info": {
-///     ...
-///     "address": ...,
-///     "crashing_thread": ...,
-///     "type": ...,
-///   }
-/// }
-/// ```
-///
-/// whereas for the StackTraces crash annotation, at the top level we expect
-/// ```json
-/// {
-///   ...
-///   "crash_address" (or "crashAddress"): ...,
-///   "crash_thread" (or "crashThread"): ...,
-///   "crash_type" (or "crashType"): ...,
-/// }
-/// ```
 #[derive(Debug, Default, Deserialize)]
 pub struct CrashInfo<'a> {
-    #[serde(alias = "crashAddress", alias = "address", default)]
+    #[serde(alias = "crashAddress", default)]
     pub crash_address: Option<Cow<'a, str>>,
-    #[serde(alias = "crashThread", alias = "crashing_thread", default)]
+    #[serde(alias = "crashThread", default)]
     pub crash_thread: Option<usize>,
-    #[serde(alias = "crashType", alias = "type", default)]
+    #[serde(alias = "crashType", default)]
     pub crash_type: Option<Cow<'a, str>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StackwalkCrashInfo<'a> {
+    #[serde(default)]
+    pub address: Option<Cow<'a, str>>,
+    #[serde(default)]
+    pub crashing_thread: Option<usize>,
+    #[serde(rename = "type", default)]
+    pub crash_type: Option<Cow<'a, str>>,
+}
+
+impl<'a> From<StackwalkCrashInfo<'a>> for CrashInfo<'a> {
+    fn from(value: StackwalkCrashInfo<'a>) -> Self {
+        CrashInfo {
+            crash_address: value.address,
+            crash_thread: value.crashing_thread,
+            crash_type: value.crash_type,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
