@@ -48,7 +48,10 @@ of the minidump-stackwalk program. These formats are very similar, but do deviat
 ## Output
 
 The output is a JSON document with keys compatible with the [siggen schema][]. Specifically, this
-includes the `reason`, `crashing_thread`, and `threads` keys of the schema.
+includes the `reason`, `crashing_thread`, and `threads` keys of the schema. The output also
+includes:
+- `frame_count` in `threads[]`, and forwards other keys;
+- `frame` and `missing_symbols` in `threads[].frames[]`, and forwards other keys.
 
 ## Logging
 

@@ -1,4 +1,9 @@
 ## [Unreleased]
+- Add `frame_count` to each `threads` object with a count of the top-level frames.
+- Add `frame` to each `frames` object, with the frame index.
+- Add `missing_symbols` to each `frames` object if symbols were missing. This is redundant with
+  `function`, however we add it to keep the format similar to that of `minidump-stackwalk`.
+- Forward additional keys in both `threads` and `frames` objects.
 
 ## [0.6.0] - 2026-12-08
 - If a symbol file fails to load, continue to process other frames. Previously, this would prevent

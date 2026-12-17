@@ -60,12 +60,12 @@ impl Symbolicator {
                     }
                 };
 
-            fn thread_frames(t: input::Thread<'_>) -> Vec<Frame> {
-                t.frames.into_iter().map(Frame::from).collect()
+            fn thread_data(t: input::Thread<'_>) -> (Vec<Frame>, input::OtherEntries) {
+                (t.frames.into_iter().map(Frame::from).collect(), t.other_entries)
             }
 
             let mut threads = {
-                let mut threads = stack_traces
+                let mut threads: Vec<Memo<input::Thread<'_>, (Vec<Frame>, input::OtherEntries)>> = stack_traces
                     .threads
                     .into_iter()
                     .map(Memo::new)
@@ -77,11 +77,11 @@ impl Symbolicator {
                         log::debug!("crashing thread index out of bounds: creating a new thread with no frames as the crashing thread");
                         ind = threads.len();
                         stack_traces.crash_info.crash_thread = Some(ind);
-                        threads.push(Memo::output(vec![]));
+                        threads.push(Memo::output(Default::default()));
                     }
 
                     // Use the crash address directly if no frame data is available
-                    let frames = threads[ind].get(thread_frames);
+                    let (frames, _) = threads[ind].get(thread_data);
                     if frames.is_empty() {
                         if let Some(ip) = stack_traces
                             .crash_info
@@ -93,7 +93,7 @@ impl Symbolicator {
                             frames.push(Frame {
                                 ip,
                                 module_index: None,
-                                info: Default::default(),
+                                info: FrameInfo::Symbol(Default::default()),
                             });
                         }
                     }
@@ -104,7 +104,7 @@ impl Symbolicator {
                         threads
                             .into_iter()
                             .nth(ind)
-                            .map(|m| m.into_output(thread_frames))
+                            .map(|m| m.into_output(thread_data))
                             .into_iter()
                             .collect::<Vec<_>>()
                     } else {
@@ -113,30 +113,56 @@ impl Symbolicator {
                 } else {
                     threads
                         .into_iter()
-                        .map(|m| m.into_output(thread_frames))
+                        .map(|m| m.into_output(thread_data))
                         .collect()
                 }
             };
 
             // Limit thread frames to process
             if let Some(limiter) = &frame_limiter {
-                threads.iter_mut().for_each(|frames| limiter.limit(frames));
+                threads.iter_mut().for_each(|frames| limiter.limit(&mut frames.0));
+            }
+
+            // Populate offset, module, and module_offset
+            for (ip, module_index, info) in threads.iter_mut().map(|f| &mut f.0).flatten()
+                .filter_map(|f| f.as_symbol_mut())
+            {
+                info.offset = Some(ip);
+
+                if let Some(m) = module_index.and_then(|i| stack_traces.modules.get(i)) {
+                    info.module = m
+                        .filename
+                        .as_ref()
+                        .or(m.debug_file.as_ref())
+                        .map(|s| s.to_string());
+                    if let Some(base) = m.base_address.as_ref().and_then(|b| parse_hex(b).ok()) {
+                        match ip.checked_sub(base).ok_or("base address beyond instruction pointer")
+                            .and_then(|offset| offset.try_into().map_err(|_| "could not convert to a u32"))
+                        {
+                            Ok(v) => info.module_offset = Some(v),
+                            Err(e) => log::error!(
+                                "error getting module offset (ip={ip}, base_address={base}): {e}"
+                            )
+                        }
+                    }
+                }
             }
 
             let used_modules: std::collections::HashSet<usize> = threads
                 .iter()
+                .map(|t| &t.0)
                 .flatten()
                 .filter_map(|f| f.module_index)
                 .collect();
 
-            let modules: Vec<(usize, Module)> = used_modules
+            let modules: Vec<(usize, Key)> = used_modules
                 .into_iter()
-                .filter_map(|i| match Module::try_from(stack_traces.modules.get(i)?) {
+                .filter_map(|i| match Key::try_from(stack_traces.modules.get(i)?) {
                     Err(e) => {
                         log::debug!("failed to get module: {e:#}");
                         None
                     }
-                    Ok(module) => Some((i, module)),
+                    Ok(key) => Some((i, key)),
                 })
                 .collect();
 
@@ -144,20 +170,9 @@ impl Symbolicator {
             // fill out all the relevant frames. It's important to poll them all concurrently to
             // avoid dependency deadlock (accidentally imposing some ordering of module
             // availability).
-            let mut modules = symbol_map_getter.get_symbol_maps(
-                modules
-                    .into_iter()
-                    .map(|(index, module)| {
-                        let key = Key {
-                            debug_name: module.debug_file.clone(),
-                            debug_id: module.debug_id,
-                        };
-                        ((index, module), key)
-                    })
-                    .collect(),
-            );
+            let mut modules = symbol_map_getter.get_symbol_maps(modules);
 
-            'modules: while let Some(((index, module), map)) = modules.next().await {
+            'modules: while let Some((index, map)) = modules.next().await {
                 let map = match map {
                     Ok(Some(map)) => map,
                     Ok(None) => continue 'modules,
@@ -174,57 +189,37 @@ impl Symbolicator {
                         continue 'modules;
                     }
                 };
-                for ping_frame in threads
+                for info in threads
                     .iter_mut()
+                    .map(|f| &mut f.0)
                     .flatten()
                     .filter(|f| f.ip != 0 && f.module_index == Some(index))
+                    .filter_map(|f| f.info.as_symbol_mut())
                 {
-                    let offset: u32 = match (ping_frame.ip - module.base_address).try_into() {
-                        Ok(v) => v,
-                        Err(e) => {
-                            log::error!(
-                                "error getting module offset (ip={}, base_address={}): {e}",
-                                ping_frame.ip,
-                                module.base_address
-                            );
-                            continue;
-                        }
-                    };
+                    let Some(offset) = info.module_offset else { continue };
 
                     if let Some(SyncAddressInfo { frames, symbol }) =
                         map.lookup_sync(LookupAddress::Relative(offset))
                     {
-                        let create_frame_info = |f: Option<samply_symbols::FrameDebugInfo>| {
-                            let (function, file_path, line) = f
-                                .map(|f| (f.function, f.file_path, f.line_number))
-                                .unwrap_or_default();
-                            SymbolFrameInfo {
-                                offset: Some(format!("{:#018x}", ping_frame.ip)),
-                                module: module
-                                    .filename
-                                    .as_ref()
-                                    .or(Some(&module.debug_file))
-                                    .cloned(),
-                                module_offset: Some(format!("{offset:#018x}")),
-                                function: function.or(Some(symbol.name.clone())),
-                                function_offset: Some(format!("{:#018x}", offset - symbol.address)),
-                                file: file_path.map(|p| match p.mapped_path() {
+                        info.function_offset = offset.checked_sub(symbol.address);
+
+                        let create_symbol_info = |f: samply_symbols::FrameDebugInfo| {
+                            SymbolInfo {
+                                function: f.function,
+                                file: f.file_path.map(|p| match p.mapped_path() {
                                     Some(mapped) => mapped.to_special_path_str(),
                                     None => p.raw_path().to_string(),
                                 }),
-                                line,
+                                line: f.line_number,
                             }
                         };
 
                         if let Some(FramesLookupResult::Available(mut frames)) = frames {
                             if let Some(outer) = frames.pop() {
-                                ping_frame.info = Some(FrameInfo::Symbol {
-                                    symbol_frame_info: create_frame_info(Some(outer)),
-                                    inlines: frames.into_iter().map(|f| create_frame_info(Some(f))).collect()
-                                });
+                                info.symbol_info = create_symbol_info(outer);
+                                info.inlines = frames.into_iter().map(create_symbol_info).collect();
+                                info.missing_symbols = false;
                             }
-                        } else {
-                            ping_frame.info = Some(FrameInfo::Symbol { symbol_frame_info: create_frame_info(None), inlines: vec![] });
                         }
                     }
                 }
@@ -233,13 +228,19 @@ impl Symbolicator {
             // Combine symbolicated thread frames.
             let threads = threads
                 .into_iter()
-                .map(|t| {
-                    let frames: Vec<FrameInfo> = t
+                .map(|(frames, forwarded_entries)| {
+                    let mut frames: Vec<FrameInfo> = frames
                         .into_iter()
-                        .map(|f| f.into_frame_info(&stack_traces.modules))
+                        .map(|f| f.info)
                         .collect();
 
-                    ThreadInfo { frames }
+                    for (i, f) in frames.iter_mut().enumerate() {
+                        if let Some(info) = f.as_symbol_mut() {
+                            info.frame = i;
+                        }
+                    }
+
+                    ThreadInfo { frame_count: frames.len(), frames, forwarded_entries }
                 })
                 .collect();
 
@@ -286,52 +287,18 @@ impl<T, U> Memo<T, U> {
     }
 }
 
-struct Module {
-    base_address: usize,
-    filename: Option<String>,
-    debug_file: String,
-    debug_id: DebugId,
-}
-
 #[derive(Debug)]
 struct Frame {
     ip: usize,
     module_index: Option<usize>,
-    info: Option<FrameInfo>,
+    info: FrameInfo,
 }
 
 impl Frame {
-    /// Return the frame info, or create a frame info with the minimal information available if no
-    /// info was populated.
-    ///
-    /// This is guaranteed to return a non-empty Vec.
-    pub fn into_frame_info(self, modules: &[input::Module]) -> FrameInfo {
-        self.info.unwrap_or_else(|| {
-            let mut module = None;
-            let mut module_offset = None;
-            if let Some(m) = self.module_index.and_then(|i| modules.get(i)) {
-                module = m
-                    .filename
-                    .as_ref()
-                    .or(m.debug_file.as_ref())
-                    .map(|s| s.to_string());
-                if let Some(base) = m.base_address.as_ref().and_then(|b| parse_hex(b).ok()) {
-                    module_offset = Some(format!("{:#018x}", self.ip - base));
-                }
-            }
-            FrameInfo::Symbol {
-                symbol_frame_info: SymbolFrameInfo {
-                    offset: Some(format!("{:#018x}", self.ip)),
-                    module,
-                    module_offset,
-                    function: None,
-                    function_offset: None,
-                    file: None,
-                    line: None,
-                },
-                inlines: vec![],
-            }
-        })
+    pub fn as_symbol_mut(&mut self) -> Option<(usize, Option<usize>, &mut FrameSymbolInfo)> {
+        self.info
+            .as_symbol_mut()
+            .map(|s| (self.ip, self.module_index, s))
     }
 }
 
@@ -347,21 +314,17 @@ pub struct Symbolicated {
 
 #[derive(Debug, serde::Serialize)]
 pub struct ThreadInfo {
+    // Put forwarded entries first so that values we set will overwrite them
+    #[serde(flatten)]
+    forwarded_entries: input::OtherEntries,
+    pub frame_count: usize,
     pub frames: Vec<FrameInfo>,
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct SymbolFrameInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    offset: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    module: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    module_offset: Option<String>,
+#[derive(Debug, serde::Serialize, Default)]
+pub struct SymbolInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     function: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    function_offset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -371,18 +334,65 @@ pub struct SymbolFrameInfo {
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 pub enum FrameInfo {
-    Omitted {
-        omitted: usize,
-    },
-    Error {
-        error: String,
-    },
-    Symbol {
-        #[serde(flatten)]
-        symbol_frame_info: SymbolFrameInfo,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        inlines: Vec<SymbolFrameInfo>,
-    },
+    Omitted { omitted: usize },
+    Error { error: String },
+    Symbol(FrameSymbolInfo),
+}
+
+impl FrameInfo {
+    fn as_symbol_mut(&mut self) -> Option<&mut FrameSymbolInfo> {
+        match self {
+            Self::Symbol(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct FrameSymbolInfo {
+    // Put forwarded entries first so that values we set will overwrite them
+    #[serde(flatten)]
+    forwarded_entries: input::OtherEntries,
+    frame: usize,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
+    offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
+    module_offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
+    function_offset: Option<u32>,
+    missing_symbols: bool,
+    #[serde(flatten)]
+    symbol_info: SymbolInfo,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inlines: Vec<SymbolInfo>,
+}
+
+fn to_hex<T: std::fmt::Display + std::fmt::LowerHex, S: serde::Serializer>(
+    v: &Option<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(v) => serializer.serialize_some(&format!("{v:#018x}")),
+        None => serializer.serialize_none(),
+    }
+}
+
+impl Default for FrameSymbolInfo {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            offset: None,
+            module: None,
+            module_offset: None,
+            function_offset: None,
+            missing_symbols: true,
+            symbol_info: Default::default(),
+            inlines: Default::default(),
+            forwarded_entries: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -417,7 +427,7 @@ impl FrameLimiter {
             [Frame {
                 ip: 0,
                 module_index: None,
-                info: Some(FrameInfo::Omitted { omitted: to_omit }),
+                info: FrameInfo::Omitted { omitted: to_omit },
             }],
         );
     }
@@ -430,41 +440,39 @@ fn parse_hex(s: &str) -> anyhow::Result<usize> {
 
 impl From<input::Frame<'_>> for Frame {
     fn from(value: input::Frame) -> Self {
-        let mut ret = Frame {
-            ip: 0,
-            module_index: value.module_index,
-            info: Default::default(),
-        };
         match parse_hex(&value.ip) {
-            Ok(ip) => ret.ip = ip,
+            Ok(ip) => Frame {
+                ip,
+                module_index: value.module_index,
+                info: FrameInfo::Symbol(FrameSymbolInfo {
+                    forwarded_entries: value.other_entries,
+                    ..Default::default()
+                }),
+            },
             Err(e) => {
                 log::error!("{e:#}");
-                ret.info = Some(FrameInfo::Error {
-                    error: format!("{e}"),
-                });
+                Frame {
+                    ip: 0,
+                    module_index: value.module_index,
+                    info: FrameInfo::Error {
+                        error: format!("{e:#}"),
+                    },
+                }
             }
         }
-        ret
     }
 }
 
-impl TryFrom<&input::Module<'_>> for Module {
+impl TryFrom<&input::Module<'_>> for Key {
     type Error = anyhow::Error;
 
     fn try_from(value: &input::Module<'_>) -> Result<Self, Self::Error> {
-        Ok(Module {
-            base_address: parse_hex(
-                value
-                    .base_address
-                    .as_ref()
-                    .context("missing base_address")?,
-            )?,
-            filename: value.filename.as_ref().map(|s| s.to_string()),
+        Ok(Self {
             // Fix the debug file entries of modules to only be the file basenames. This is fixed
             // by bug 1931237 but it will take a while to get into release.
             // `unwrap` will never fail because `rsplit` is guaranteed to return at least one
             // value.
-            debug_file: value
+            debug_name: value
                 .debug_file
                 .as_ref()
                 .and_then(|s| (!s.is_empty()).then_some(s))

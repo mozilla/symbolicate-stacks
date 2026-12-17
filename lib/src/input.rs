@@ -163,10 +163,14 @@ pub struct Module<'a> {
     pub version: Option<Cow<'a, str>>,
 }
 
+pub type OtherEntries = HashMap<String, serde_json::Value>;
+
 #[derive(Debug, Deserialize)]
 pub struct Thread<'a> {
     #[serde(borrow, default)]
     pub frames: Vec<Frame<'a>>,
+    #[serde(flatten)]
+    pub other_entries: OtherEntries,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,6 +183,6 @@ pub struct Frame<'a> {
     /// Present only in minidump-stackwalk output.
     #[serde(default)]
     module: Option<Cow<'a, str>>,
-    #[allow(unused)]
-    pub trust: Cow<'a, str>,
+    #[serde(flatten)]
+    pub other_entries: OtherEntries,
 }

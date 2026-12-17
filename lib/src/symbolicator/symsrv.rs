@@ -60,10 +60,7 @@ impl Transform for CabExtractFile {
         response: reqwest::Response,
         target: &mut TargetFiles,
     ) -> std::io::Result<()> {
-        let content = response
-            .bytes()
-            .await
-            .map_err(std::io::Error::other)?;
+        let content = response.bytes().await.map_err(std::io::Error::other)?;
         let mut stdfile = target.primary().try_clone().await?.into_std().await;
         tokio::task::spawn_blocking(move || {
             extract_cab_to_file(std::io::Cursor::new(content.as_ref()), &mut stdfile)
