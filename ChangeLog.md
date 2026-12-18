@@ -4,6 +4,8 @@
 - Add `missing_symbols` to each `frames` object if symbols were missing. This is redundant with
   `function`, however we add it to keep the format similar to that of `minidump-stackwalk`.
 - Forward additional keys in both `threads` and `frames` objects.
+- Change the `inlines` entries to only include `function`, `file`, and `line`. The other information
+  was redundant with the original frame.
 
 ## [0.6.0] - 2026-12-08
 - If a symbol file fails to load, continue to process other frames. Previously, this would prevent
