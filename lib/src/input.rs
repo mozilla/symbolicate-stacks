@@ -33,6 +33,8 @@ impl Default for Input<'_> {
 pub struct Annotations<'a> {
     #[serde(rename = "StackTraces", default)]
     stack_traces: Option<Cow<'a, str>>,
+    #[serde(rename = "CPUArchitecture", default)]
+    cpu_architecture: Option<Cow<'a, str>>,
 }
 
 impl<'a> Input<'a> {
@@ -60,11 +62,18 @@ impl<'a> Input<'a> {
         let mut stacktraces = match self {
             Input::StackTraces(s) => std::mem::take(s),
             Input::Annotations(a) => {
-                if let Some(stack_traces) = &mut a.stack_traces {
-                    serde_json::from_str(stack_traces)?
-                } else {
-                    Default::default()
+                let mut stacktraces: StackTraces<'b> =
+                    if let Some(stack_traces) = &mut a.stack_traces {
+                        serde_json::from_str(stack_traces)?
+                    } else {
+                        Default::default()
+                    };
+                if let Some(arch) = a.cpu_architecture.take() {
+                    stacktraces.system_info = Some(SystemInfo {
+                        cpu_arch: Some(arch),
+                    });
                 }
+                stacktraces
             }
         };
 
@@ -102,8 +111,15 @@ impl<'a> Input<'a> {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct StackTraces<'a> {
+    /// Present only in annotation input, otherwise set as part of normalization from
+    /// minidump_stackwalk_crash_info.
     #[serde(flatten)]
     pub crash_info: CrashInfo<'a>,
+    /// Present only in minidump stackwalk input, otherwise set as part of normalization from
+    /// annotation input.
+    #[serde(default)]
+    pub system_info: Option<SystemInfo<'a>>,
+    /// Present only in minidump stackwalk input.
     #[serde(rename = "crash_info", default)]
     minidump_stackwalk_crash_info: Option<StackwalkCrashInfo<'a>>,
     #[serde(borrow, default)]
@@ -130,6 +146,12 @@ struct StackwalkCrashInfo<'a> {
     pub crashing_thread: Option<usize>,
     #[serde(rename = "type", default)]
     pub crash_type: Option<Cow<'a, str>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SystemInfo<'a> {
+    #[serde(default)]
+    pub cpu_arch: Option<Cow<'a, str>>,
 }
 
 impl<'a> From<StackwalkCrashInfo<'a>> for CrashInfo<'a> {

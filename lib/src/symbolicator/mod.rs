@@ -60,6 +60,14 @@ impl Symbolicator {
                     }
                 };
 
+            // Use the architecture to determine the pointer size for formatting output.
+            let is_32bit = stack_traces.system_info.and_then(|si| si.cpu_arch).map(|arch|
+                match arch.as_ref() {
+                    "x86" | "arm" | "ppc" => true,
+                    _ => false,
+                }
+            ).unwrap_or_default();
+
             fn thread_data(t: input::Thread<'_>) -> (Vec<Frame>, input::OtherEntries) {
                 (t.frames.into_iter().map(Frame::from).collect(), t.other_entries)
             }
@@ -127,7 +135,7 @@ impl Symbolicator {
             for (ip, module_index, info) in threads.iter_mut().map(|f| &mut f.0).flatten()
                 .filter_map(|f| f.as_symbol_mut())
             {
-                info.offset = Some(ip);
+                info.offset = Some(Pointer::new(ip, is_32bit));
 
                 if let Some(m) = module_index.and_then(|i| stack_traces.modules.get(i)) {
                     info.module = m
@@ -139,7 +147,7 @@ impl Symbolicator {
                         match ip.checked_sub(base).ok_or("base address beyond instruction pointer")
                             .and_then(|offset| offset.try_into().map_err(|_| "could not convert to a u32"))
                         {
-                            Ok(v) => info.module_offset = Some(v),
+                            Ok(v) => info.module_offset = Some(Pointer::new(v, is_32bit)),
                             Err(e) => log::error!(
                                 "error getting module offset (ip={ip}, base_address={base}): {e}"
                             )
@@ -199,9 +207,9 @@ impl Symbolicator {
                     let Some(offset) = info.module_offset else { continue };
 
                     if let Some(SyncAddressInfo { frames, symbol }) =
-                        map.lookup_sync(LookupAddress::Relative(offset))
+                        map.lookup_sync(LookupAddress::Relative(offset.value))
                     {
-                        info.function_offset = offset.checked_sub(symbol.address);
+                        info.function_offset = offset.value.checked_sub(symbol.address).map(|v| Pointer::new(v, is_32bit));
 
                         let create_symbol_info = |f: samply_symbols::FrameDebugInfo| {
                             SymbolInfo {
@@ -289,13 +297,13 @@ impl<T, U> Memo<T, U> {
 
 #[derive(Debug)]
 struct Frame {
-    ip: usize,
+    ip: u64,
     module_index: Option<usize>,
     info: FrameInfo,
 }
 
 impl Frame {
-    pub fn as_symbol_mut(&mut self) -> Option<(usize, Option<usize>, &mut FrameSymbolInfo)> {
+    pub fn as_symbol_mut(&mut self) -> Option<(u64, Option<usize>, &mut FrameSymbolInfo)> {
         self.info
             .as_symbol_mut()
             .map(|s| (self.ip, self.module_index, s))
@@ -348,35 +356,53 @@ impl FrameInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Pointer<T> {
+    pub value: T,
+    pub format_32bit: bool,
+}
+
+impl<T> Pointer<T> {
+    fn new(value: T, format_32bit: bool) -> Self {
+        Self {
+            value,
+            format_32bit,
+        }
+    }
+}
+
+impl<T: std::fmt::Display + std::fmt::LowerHex> serde::Serialize for Pointer<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        if self.format_32bit {
+            serializer.serialize_str(&format!("{:#010x}", self.value))
+        } else {
+            serializer.serialize_str(&format!("{:#018x}", self.value))
+        }
+    }
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct FrameSymbolInfo {
     // Put forwarded entries first so that values we set will overwrite them
     #[serde(flatten)]
     forwarded_entries: input::OtherEntries,
     frame: usize,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
-    offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<Pointer<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     module: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
-    module_offset: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "to_hex")]
-    function_offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module_offset: Option<Pointer<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_offset: Option<Pointer<u32>>,
     missing_symbols: bool,
     #[serde(flatten)]
     symbol_info: SymbolInfo,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inlines: Vec<SymbolInfo>,
-}
-
-fn to_hex<T: std::fmt::Display + std::fmt::LowerHex, S: serde::Serializer>(
-    v: &Option<T>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match v {
-        Some(v) => serializer.serialize_some(&format!("{v:#018x}")),
-        None => serializer.serialize_none(),
-    }
 }
 
 impl Default for FrameSymbolInfo {
@@ -433,8 +459,8 @@ impl FrameLimiter {
     }
 }
 
-fn parse_hex(s: &str) -> anyhow::Result<usize> {
-    usize::from_str_radix(s.trim_start_matches("0x"), 16)
+fn parse_hex(s: &str) -> anyhow::Result<u64> {
+    u64::from_str_radix(s.trim_start_matches("0x"), 16)
         .with_context(|| format!("parsing {s} as hex"))
 }
 

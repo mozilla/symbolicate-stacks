@@ -910,3 +910,104 @@ async fn test_extra_entries() {
 
     test_symbolicate(input.to_string(), output).await;
 }
+
+#[tokio::test]
+async fn test_cpu_arch() {
+    let arches = [
+        ("x86", false),
+        ("ppc", false),
+        ("arm", false),
+        ("arm64", true),
+        ("amd64", true),
+        ("unknown", true),
+    ];
+
+    for (arch, is_64_bit) in arches {
+        let input_minidump_stackwalk = json!({
+          "crash_info": {
+            "address": "0x1260a399",
+            "crashing_thread": 0,
+            "type": "EXCEPTION_BREAKPOINT",
+          },
+          "system_info": {
+            "cpu_arch": arch,
+          },
+          "modules": [
+            {
+              "base_address": "0xf8b0000",
+              "code_id": "6a8ec3ec98f4000",
+              "end_address": "0x191a4000",
+              "filename": "xul.dll",
+              "version": "155.0.0.1229"
+            },
+          ],
+          "threads": [
+            {
+              "frames": [
+                {
+                  "offset": "0x1260a399",
+                  "module": "xul.dll",
+                  "trust": "context"
+                },
+              ],
+            },
+          ]
+        });
+
+        let input_annotations = {
+            let stack_traces = json!({
+              "crash_address": "0x1260a399",
+              "crash_thread": 0,
+              "crash_type": "EXCEPTION_BREAKPOINT",
+              "modules": [
+                {
+                  "base_address": "0xf8b0000",
+                  "code_id": "6a8ec3ec98f4000",
+                  "end_address": "0x191a4000",
+                  "filename": "xul.dll",
+                  "version": "155.0.0.1229"
+                },
+              ],
+              "threads": [
+                {
+                  "frames": [
+                    {
+                      "ip": "0x1260a399",
+                      "module_index": 0,
+                      "trust": "context"
+                    },
+                  ],
+                },
+              ]
+            });
+
+            json!({
+              "StackTraces": stack_traces.to_string(),
+              "CPUArchitecture": arch
+            })
+        };
+
+        let output = json!({
+          "reason": "EXCEPTION_BREAKPOINT",
+          "crashing_thread": 0,
+          "threads": [
+            {
+              "frames": [
+                {
+                  "frame": 0,
+                  "offset": if is_64_bit { "0x000000001260a399" } else { "0x1260a399" },
+                  "module": "xul.dll",
+                  "module_offset": if is_64_bit { "0x0000000002d5a399" } else { "0x02d5a399" },
+                  "trust": "context",
+                  "missing_symbols": true
+                },
+              ],
+              "frame_count": 1,
+            }
+          ]
+        });
+
+        test_symbolicate(input_minidump_stackwalk.to_string(), output.clone()).await;
+        test_symbolicate(input_annotations.to_string(), output).await;
+    }
+}
