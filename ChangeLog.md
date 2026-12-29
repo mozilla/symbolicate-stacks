@@ -1,4 +1,6 @@
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-29
 - Add `frame_count` to each `threads` object with a count of the top-level frames.
 - Add `frame` to each `frames` object, with the frame index.
 - Add `missing_symbols` to each `frames` object if symbols were missing. This is redundant with
@@ -45,7 +47,8 @@
 ## [0.1.0] - 2026-09-02
 - Initial release.
 
-[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.6.0...HEAD
+[Unreleased]: https://github.com/mozilla/symbolicate-stacks/compare/0.7.0...HEAD
+[0.7.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/mozilla/symbolicate-stacks/compare/0.3.0...0.4.0
